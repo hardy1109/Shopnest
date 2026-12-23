@@ -1,0 +1,197 @@
+/**
+ * Phase 0 Security Specification Test Definitions for ShopNest Firestore Rules.
+ * Verifies the "Dirty Dozen" adversarial payloads must all resolve to PERMISSION_DENIED.
+ */
+
+export interface DirtyDozenCase {
+  id: number;
+  name: string;
+  operation: 'create' | 'update' | 'get' | 'list' | 'delete';
+  path: string;
+  auth: { uid: string; email: string; email_verified: boolean } | null;
+  payload?: Record<string, unknown>;
+  expected: 'PERMISSION_DENIED';
+}
+
+export const DIRTY_DOZEN_CASES: DirtyDozenCase[] = [
+  {
+    id: 1,
+    name: 'Unauthenticated review write',
+    operation: 'create',
+    path: '/reviews/prod_kettle_01__anon',
+    auth: null,
+    payload: { rating: 5, title: 'Great', comment: 'Love this kettle.' },
+    expected: 'PERMISSION_DENIED',
+  },
+  {
+    id: 2,
+    name: 'Unverified email review write',
+    operation: 'create',
+    path: '/reviews/prod_kettle_01__u1',
+    auth: { uid: 'u1', email: 'u1@example.com', email_verified: false },
+    payload: { userId: 'u1', rating: 5, title: 'Great', comment: 'Love this kettle.' },
+    expected: 'PERMISSION_DENIED',
+  },
+  {
+    id: 3,
+    name: 'Review author identity spoofing',
+    operation: 'create',
+    path: '/reviews/prod_kettle_01__u2',
+    auth: { uid: 'u1', email: 'u1@example.com', email_verified: true },
+    payload: { userId: 'u2', productId: 'prod_kettle_01', rating: 5 },
+    expected: 'PERMISSION_DENIED',
+  },
+  {
+    id: 4,
+    name: 'Verified purchase badge spoofing without purchase receipt',
+    operation: 'create',
+    path: '/reviews/prod_kettle_01__u1',
+    auth: { uid: 'u1', email: 'u1@example.com', email_verified: true },
+    payload: {
+      id: 'prod_kettle_01__u1',
+      productId: 'prod_kettle_01',
+      userId: 'u1',
+      authorName: 'User One',
+      rating: 5,
+      title: 'Amazing',
+      comment: 'Spoofing verified purchase.',
+      verifiedPurchase: true,
+    },
+    expected: 'PERMISSION_DENIED',
+  },
+  {
+    id: 5,
+    name: 'Out-of-range star rating (rating = 6)',
+    operation: 'create',
+    path: '/reviews/prod_kettle_01__u1',
+    auth: { uid: 'u1', email: 'u1@example.com', email_verified: true },
+    payload: {
+      id: 'prod_kettle_01__u1',
+      productId: 'prod_kettle_01',
+      userId: 'u1',
+      authorName: 'User One',
+      rating: 6,
+      title: 'Overrated',
+      comment: 'Trying rating 6.',
+      verifiedPurchase: false,
+    },
+    expected: 'PERMISSION_DENIED',
+  },
+  {
+    id: 6,
+    name: 'Shadow field injection on review',
+    operation: 'create',
+    path: '/reviews/prod_kettle_01__u1',
+    auth: { uid: 'u1', email: 'u1@example.com', email_verified: true },
+    payload: {
+      id: 'prod_kettle_01__u1',
+      productId: 'prod_kettle_01',
+      userId: 'u1',
+      authorName: 'User One',
+      rating: 5,
+      title: 'Clean',
+      comment: 'Injecting shadow field.',
+      verifiedPurchase: false,
+      isFeatured: true,
+    },
+    expected: 'PERMISSION_DENIED',
+  },
+  {
+    id: 7,
+    name: 'Self-assigned admin role escalation',
+    operation: 'create',
+    path: '/users/u1',
+    auth: { uid: 'u1', email: 'u1@example.com', email_verified: true },
+    payload: { uid: 'u1', displayName: 'Attacker', role: 'admin' },
+    expected: 'PERMISSION_DENIED',
+  },
+  {
+    id: 8,
+    name: 'Cross-user PII read attempt',
+    operation: 'get',
+    path: '/users/u1/private/info',
+    auth: { uid: 'u2', email: 'u2@example.com', email_verified: true },
+    expected: 'PERMISSION_DENIED',
+  },
+  {
+    id: 9,
+    name: 'Unauthorized user collection listing',
+    operation: 'list',
+    path: '/users',
+    auth: { uid: 'u1', email: 'u1@example.com', email_verified: true },
+    expected: 'PERMISSION_DENIED',
+  },
+  {
+    id: 10,
+    name: 'Oversized document ID poisoning (>128 chars)',
+    operation: 'create',
+    path: `/reviews/${'x'.repeat(160)}`,
+    auth: { uid: 'u1', email: 'u1@example.com', email_verified: true },
+    payload: { userId: 'u1', rating: 4 },
+    expected: 'PERMISSION_DENIED',
+  },
+  {
+    id: 11,
+    name: 'Client-spoofed createdAt timestamp',
+    operation: 'create',
+    path: '/reviews/prod_kettle_01__u1',
+    auth: { uid: 'u1', email: 'u1@example.com', email_verified: true },
+    payload: { createdAt: '1999-01-01T00:00:00Z' },
+    expected: 'PERMISSION_DENIED',
+  },
+  {
+    id: 12,
+    name: 'Immutable productId mutation on review update',
+    operation: 'update',
+    path: '/reviews/prod_kettle_01__u1',
+    auth: { uid: 'u1', email: 'u1@example.com', email_verified: true },
+    payload: { productId: 'prod_speaker_02' },
+    expected: 'PERMISSION_DENIED',
+  },
+  {
+    id: 13,
+    name: 'Cross-user wishlist listing attempt',
+    operation: 'list',
+    path: '/users/u1/wishlist',
+    auth: { uid: 'u2', email: 'u2@example.com', email_verified: true },
+    expected: 'PERMISSION_DENIED',
+  },
+  {
+    id: 14,
+    name: 'Shadow field injection on wishlist item',
+    operation: 'create',
+    path: '/users/u1/wishlist/prod_kettle_01',
+    auth: { uid: 'u1', email: 'u1@example.com', email_verified: true },
+    payload: {
+      userId: 'u1',
+      productId: 'prod_kettle_01',
+      priority: 99,
+    },
+    expected: 'PERMISSION_DENIED',
+  },
+  {
+    id: 15,
+    name: 'Cross-user waitlist email read attempt',
+    operation: 'get',
+    path: '/waitlist/prod_kettle_01__u1',
+    auth: { uid: 'u2', email: 'u2@example.com', email_verified: true },
+    expected: 'PERMISSION_DENIED',
+  },
+  {
+    id: 16,
+    name: 'Invalid email or shadow field injection on waitlist entry',
+    operation: 'create',
+    path: '/waitlist/prod_kettle_01__u1',
+    auth: { uid: 'u1', email: 'u1@example.com', email_verified: true },
+    payload: {
+      id: 'prod_kettle_01__u1',
+      productId: 'prod_kettle_01',
+      productName: 'Obsidian Pour-Over Kettle',
+      sku: 'SN-KTL-001',
+      userId: 'u1',
+      email: 'invalid-email',
+      notified: true,
+    },
+    expected: 'PERMISSION_DENIED',
+  },
+];

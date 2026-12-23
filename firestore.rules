@@ -1,0 +1,293 @@
+rules_version = '2';
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    // Global safety net: deny everything by default
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    // -------------------------------------------------------------------------
+    // Global Hardened Primitives
+    // -------------------------------------------------------------------------
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isVerifiedUser() {
+      return isSignedIn() && request.auth.token.email_verified == true;
+    }
+
+    function isOwner(userId) {
+      return isVerifiedUser() && request.auth.uid == userId;
+    }
+
+    function isAdmin() {
+      return isVerifiedUser() && (
+        exists(/databases/$(database)/documents/admins/$(request.auth.uid)) ||
+        request.auth.token.email == 'hchopra812@gmail.com'
+      );
+    }
+
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    // -------------------------------------------------------------------------
+    // Validation Blueprints
+    // -------------------------------------------------------------------------
+    function isValidUserPublicProfile(data, userId) {
+      return data.keys().hasAll(['uid', 'displayName', 'role', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['uid', 'displayName', 'role', 'createdAt', 'updatedAt'])
+        && isValidId(data.uid)
+        && data.uid == userId
+        && data.displayName is string
+        && data.displayName.size() >= 1
+        && data.displayName.size() <= 80
+        && data.role is string
+        && (data.role == 'customer' || (data.role == 'admin' && isAdmin()))
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidUserPrivateInfo(data, userId) {
+      return data.keys().hasAll(['uid', 'email', 'emailVerified', 'updatedAt'])
+        && data.keys().hasOnly(['uid', 'email', 'emailVerified', 'updatedAt'])
+        && isValidId(data.uid)
+        && data.uid == userId
+        && data.email is string
+        && data.email.size() >= 3
+        && data.email.size() <= 200
+        && data.emailVerified is bool
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidUserPurchase(data, userId, productId) {
+      return data.keys().hasAll(['userId', 'productId', 'orderNumber', 'purchasedAt'])
+        && data.keys().hasOnly(['userId', 'productId', 'orderNumber', 'purchasedAt'])
+        && isValidId(data.userId)
+        && data.userId == userId
+        && isValidId(data.productId)
+        && data.productId == productId
+        && isValidId(data.orderNumber)
+        && data.orderNumber.size() >= 3
+        && data.orderNumber.size() <= 32
+        && data.purchasedAt is timestamp;
+    }
+
+    function isValidWishlistItem(data, userId, productId) {
+      return data.keys().hasAll(['userId', 'productId', 'savedAt'])
+        && data.keys().hasOnly(['userId', 'productId', 'savedAt'])
+        && isValidId(data.userId)
+        && data.userId == userId
+        && isValidId(data.productId)
+        && data.productId == productId
+        && data.savedAt is timestamp;
+    }
+
+    function isValidProductReview(data, reviewId) {
+      return data.keys().hasAll([
+          'id', 'productId', 'userId', 'authorName', 'rating',
+          'title', 'comment', 'verifiedPurchase', 'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'id', 'productId', 'userId', 'authorName', 'rating',
+          'title', 'comment', 'verifiedPurchase', 'createdAt', 'updatedAt'
+        ])
+        && isValidId(data.id)
+        && data.id == reviewId
+        && isValidId(data.productId)
+        && isValidId(data.userId)
+        && data.authorName is string
+        && data.authorName.size() >= 1
+        && data.authorName.size() <= 80
+        && data.rating is int
+        && data.rating >= 1
+        && data.rating <= 5
+        && data.title is string
+        && data.title.size() >= 2
+        && data.title.size() <= 100
+        && data.comment is string
+        && data.comment.size() >= 5
+        && data.comment.size() <= 1000
+        && data.verifiedPurchase is bool
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidWaitlistEntry(data, entryId) {
+      return data.keys().hasAll(['id', 'productId', 'productName', 'sku', 'userId', 'email', 'createdAt'])
+        && data.keys().hasOnly(['id', 'productId', 'productName', 'sku', 'userId', 'email', 'createdAt'])
+        && isValidId(data.id)
+        && data.id == entryId
+        && isValidId(data.productId)
+        && data.productName is string
+        && data.productName.size() >= 1
+        && data.productName.size() <= 120
+        && data.sku is string
+        && data.sku.size() >= 1
+        && data.sku.size() <= 40
+        && isValidId(data.userId)
+        && data.userId == request.auth.uid
+        && data.email is string
+        && data.email.size() >= 3
+        && data.email.size() <= 200
+        && data.email.matches('^[^@\\s]+@[^@\\s]+\\.[^@\\s]+$')
+        && data.createdAt is timestamp;
+    }
+
+    // -------------------------------------------------------------------------
+    // Collection Rules
+    // -------------------------------------------------------------------------
+
+    // Startup connection check document
+    match /test/connection {
+      allow get: if true;
+    }
+
+    // Admin registry (read by owner/admin, write denied from client SDKs)
+    match /admins/{adminId} {
+      allow get: if isValidId(adminId) && (isOwner(adminId) || isAdmin());
+      allow list, write: if false;
+    }
+
+    // User public profile + isolated private PII + verified purchase receipts + private wishlist
+    match /users/{userId} {
+      allow get: if isValidId(userId) && (isOwner(userId) || isAdmin());
+      allow list: if isAdmin();
+
+      allow create: if isValidId(userId)
+        && isOwner(userId)
+        && isValidUserPublicProfile(incoming(), userId)
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+
+      allow update: if isValidId(userId)
+        && isValidUserPublicProfile(incoming(), userId)
+        && incoming().createdAt == existing().createdAt
+        && incoming().uid == existing().uid
+        && incoming().updatedAt == request.time
+        && (
+          isAdmin() ||
+          (
+            isOwner(userId)
+            && incoming().role == existing().role
+            && incoming().diff(existing()).affectedKeys().hasOnly(['displayName', 'updatedAt'])
+          )
+        );
+
+      allow delete: if isValidId(userId) && isAdmin();
+
+      match /private/info {
+        allow get: if isValidId(userId) && (isOwner(userId) || isAdmin());
+        allow list: if false;
+
+        allow create: if isValidId(userId)
+          && isOwner(userId)
+          && isValidUserPrivateInfo(incoming(), userId)
+          && incoming().updatedAt == request.time;
+
+        allow update: if isValidId(userId)
+          && isOwner(userId)
+          && isValidUserPrivateInfo(incoming(), userId)
+          && incoming().uid == existing().uid
+          && incoming().updatedAt == request.time
+          && incoming().diff(existing()).affectedKeys().hasOnly(['email', 'emailVerified', 'updatedAt']);
+
+        allow delete: if false;
+      }
+
+      match /purchases/{productId} {
+        allow get: if isValidId(userId) && isValidId(productId) && (isOwner(userId) || isAdmin());
+        allow list: if isValidId(userId) && (isOwner(userId) || isAdmin());
+
+        allow create: if isValidId(userId)
+          && isValidId(productId)
+          && isOwner(userId)
+          && isValidUserPurchase(incoming(), userId, productId)
+          && incoming().purchasedAt == request.time;
+
+        allow update, delete: if false;
+      }
+
+      match /wishlist/{productId} {
+        allow get: if isValidId(userId) && isValidId(productId) && (isOwner(userId) || isAdmin());
+        allow list: if isValidId(userId) && (isOwner(userId) || isAdmin());
+
+        allow create: if isValidId(userId)
+          && isValidId(productId)
+          && isOwner(userId)
+          && isValidWishlistItem(incoming(), userId, productId)
+          && incoming().savedAt == request.time;
+
+        allow update: if false;
+
+        allow delete: if isValidId(userId) && isValidId(productId) && (isOwner(userId) || isAdmin());
+      }
+    }
+
+    // Product Reviews (publicly readable non-PII, verified-user write only)
+    match /reviews/{reviewId} {
+      allow get: if isValidId(reviewId);
+      allow list: if true;
+
+      allow create: if isVerifiedUser()
+        && isValidId(reviewId)
+        && isValidProductReview(incoming(), reviewId)
+        && incoming().userId == request.auth.uid
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time
+        && (
+          incoming().verifiedPurchase == false ||
+          exists(/databases/$(database)/documents/users/$(request.auth.uid)/purchases/$(incoming().productId))
+        );
+
+      allow update: if isVerifiedUser()
+        && isValidId(reviewId)
+        && isValidProductReview(incoming(), reviewId)
+        && incoming().id == existing().id
+        && incoming().productId == existing().productId
+        && incoming().userId == existing().userId
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && (
+          incoming().verifiedPurchase == false ||
+          exists(/databases/$(database)/documents/users/$(existing().userId)/purchases/$(existing().productId))
+        )
+        && (
+          isAdmin() ||
+          (
+            existing().userId == request.auth.uid
+            && incoming().diff(existing()).affectedKeys().hasOnly(['authorName', 'rating', 'title', 'comment', 'verifiedPurchase', 'updatedAt'])
+          )
+        );
+
+      allow delete: if isValidId(reviewId) && (isAdmin() || (isVerifiedUser() && existing().userId == request.auth.uid));
+    }
+
+    // Restock Waitlist (verified-user create/read/delete own entry, admin full read/delete)
+    match /waitlist/{entryId} {
+      allow get: if isValidId(entryId) && (isAdmin() || (isVerifiedUser() && resource != null && existing().userId == request.auth.uid));
+      allow list: if isAdmin() || (isVerifiedUser() && existing().userId == request.auth.uid);
+
+      allow create: if isVerifiedUser()
+        && isValidId(entryId)
+        && isValidWaitlistEntry(incoming(), entryId)
+        && incoming().id == incoming().productId + '__' + request.auth.uid
+        && incoming().createdAt == request.time;
+
+      allow update: if false;
+
+      allow delete: if isValidId(entryId) && (isAdmin() || (isVerifiedUser() && existing().userId == request.auth.uid));
+    }
+  }
+}

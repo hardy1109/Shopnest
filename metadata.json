@@ -1,0 +1,8 @@
+{
+  "name": "ShopNest",
+  "description": "Architectural homeware and studio objects e-commerce storefront with Stripe checkout, bcrypt authentication, and a real-time inventory, orders, and user analytics admin console.",
+  "requestFramePermissions": [],
+  "majorCapabilities": [
+    "MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"
+  ]
+}
